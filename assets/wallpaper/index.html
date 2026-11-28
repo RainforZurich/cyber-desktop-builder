@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Neon Rain — 城市俯瞰</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#03050a; }
+  canvas { display:block; width:100vw; height:100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function () {
+  'use strict';
+
+  var cv = document.getElementById('c');
+  var ctx = cv.getContext('2d', { alpha: false });
+
+  var W = 0, H = 0, DPR = 1;
+  var img = new Image();
+  var ready = false;
+
+  var rainNear = [], rainFar = [], fog = [], glows = [];
+  var grain = null, grainPattern = null;
+
+  // 从底图检测出的霓虹灯组：x/y 为画面百分比，c 为提亮后的灯色，
+  // k=0 呼吸 / k=1 闪烁 / k=2 接触不良（不规则开合）
+  var NEON = [
+    {x:.71,y:.42,c:[200,120,255],r:.075,k:1},{x:.81,y:.28,c:[180,110,250],r:.070,k:2},
+    {x:.68,y:.82,c:[255,130, 90],r:.055,k:1},{x:.61,y:.51,c:[255,105,170],r:.048,k:0},
+    {x:.21,y:.73,c:[240,110,190],r:.048,k:0},{x:.63,y:.33,c:[170,120,250],r:.048,k:1},
+    {x:.21,y:.51,c:[185,150,255],r:.048,k:2},{x:.31,y:.55,c:[100,225,245],r:.048,k:0},
+    {x:.51,y:.15,c:[ 80,215,210],r:.045,k:1},{x:.83,y:.46,c:[180,130,240],r:.045,k:0},
+    {x:.63,y:.68,c:[120,175,245],r:.045,k:0},{x:.53,y:.77,c:[255,150, 85],r:.045,k:2},
+    {x:.58,y:.91,c:[255, 70,175],r:.043,k:1},{x:.31,y:.15,c:[235, 95,220],r:.042,k:0},
+    {x:.28,y:.68,c:[245,165,105],r:.042,k:0},{x:.76,y:.86,c:[ 75,210,230],r:.042,k:1},
+    {x:.51,y:.33,c:[120,195,215],r:.040,k:0},{x:.38,y:.42,c:[215,125,255],r:.040,k:2},
+    {x:.66,y:.95,c:[255,170, 75],r:.040,k:0},{x:.56,y:.64,c:[245,115,110],r:.040,k:0},
+    {x:.81,y:.60,c:[210,150,205],r:.038,k:1},{x:.63,y:.20,c:[ 85,170,230],r:.038,k:0},
+    {x:.51,y:.46,c:[150,125,240],r:.038,k:0},{x:.71,y:.55,c:[235, 80,110],r:.038,k:2},
+    {x:.43,y:.64,c:[155,115,240],r:.038,k:0},{x:.28,y:.86,c:[250,125,120],r:.036,k:0},
+    {x:.11,y:.51,c:[235,140,130],r:.036,k:1},{x:.43,y:.82,c:[255,110,130],r:.036,k:0},
+    {x:.51,y:.95,c:[255, 75,205],r:.036,k:2},{x:.28,y:.33,c:[180,125,235],r:.035,k:0},
+    {x:.98,y:.42,c:[235,155, 60],r:.035,k:0},{x:.71,y:.68,c:[235,115, 90],r:.035,k:1},
+    {x:.38,y:.20,c:[195,115,205],r:.034,k:0},{x:.98,y:.55,c:[230,160, 65],r:.034,k:0}
+  ];
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  var rnd = mulberry32(20261128);
+
+  // 给每个霓虹灯分配互不相同的相位 / 周期 / 占空参数
+  for (var ni = 0; ni < NEON.length; ni++) {
+    var n = NEON[ni];
+    n.ph = rnd() * 6.283;
+    n.sp = n.k === 0 ? 0.13 + rnd() * 0.28   // 慢呼吸 8~24 秒一轮
+                     : 0.35 + rnd() * 0.95;   // 闪烁更快
+    n.seed = rnd() * 1000;
+    n.amp = n.k === 0 ? 0.62 + rnd() * 0.20
+                     : 0.72 + rnd() * 0.22;
+  }
+
+  function resize() {
+    // Render at reduced resolution and let CSS upscale to full screen.
+    // Rain/glow content is soft, so slight blur is invisible but saves GPU fill rate.
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5) * 0.75;
+    W = Math.max(320, Math.floor(window.innerWidth));
+    H = Math.max(240, Math.floor(window.innerHeight));
+    cv.width = Math.floor(W * DPR);
+    cv.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    buildWeather();
+  }
+
+  function buildWeather() {
+    var r = mulberry32(913);
+    rainNear.length = 0; rainFar.length = 0; fog.length = 0; glows.length = 0;
+
+    var far = Math.round(W / 6.5);
+    for (var i = 0; i < far; i++) {
+      rainFar.push({
+        x: r() * (W + 200) - 100, y: r() * H,
+        len: 7 + r() * 16, v: 460 + r() * 380,
+        w: 0.5 + r() * 0.6, a: 0.030 + r() * 0.055
+      });
+    }
+    var near = Math.round(W / 18);
+    for (var j = 0; j < near; j++) {
+      rainNear.push({
+        x: r() * (W + 260) - 130, y: r() * H,
+        len: 22 + r() * 44, v: 1000 + r() * 700,
+        w: 1.0 + r() * 1.3, a: 0.040 + r() * 0.070
+      });
+    }
+    for (var f = 0; f < 4; f++) {
+      fog.push({
+        x: r() * W, y: H * (0.05 + r() * 0.55),
+        r: 200 + r() * 340, a: 0.014 + r() * 0.022,
+        ph: r() * 6.28, sp: 0.012 + r() * 0.030,
+        drift: 18 + r() * 46
+      });
+    }
+    for (var g = 0; g < 5; g++) {
+      glows.push({
+        x: r() * W, y: H * (0.30 + r() * 0.66),
+        r: 70 + r() * 200, a: 0.010 + r() * 0.020,
+        ph: r() * 6.28, sp: 0.10 + r() * 0.30,
+        warm: r() > 0.5
+      });
+    }
+  }
+
+  function buildGrain() {
+    var gs = 150;
+    grain = document.createElement('canvas');
+    grain.width = grain.height = gs;
+    var gc = grain.getContext('2d');
+    var im = gc.createImageData(gs, gs);
+    for (var i = 0; i < im.data.length; i += 4) {
+      var v = 110 + Math.random() * 90;
+      im.data[i] = im.data[i + 1] = im.data[i + 2] = v;
+      im.data[i + 3] = 7;
+    }
+    gc.putImageData(im, 0, 0);
+  }
+
+  var WIND = 0.15;
+
+  function drawBackground(t) {
+    var s = 1.035 + 0.012 * Math.sin(t * 0.016);
+    var ox = Math.sin(t * 0.014) * W * 0.006;
+    var oy = Math.cos(t * 0.011) * H * 0.005;
+
+    var iw = img.naturalWidth, ih = img.naturalHeight;
+    var scale = Math.max(W / iw, H / ih) * s;
+    var dw = iw * scale, dh = ih * scale;
+    var dx = (W - dw) * 0.5 + ox;
+    var dy = (H - dh) * 0.5 + oy;
+
+    ctx.fillStyle = '#020308';
+    ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'low';
+    ctx.drawImage(img, dx, dy, dw, dh);
+  }
+
+  // 计算某盏灯当前的亮度系数 0..1
+  function neonPulse(n, t) {
+    if (n.k === 0) {
+      return 0.5 + 0.5 * (0.72 * Math.sin(t * n.sp + n.ph)
+                       + 0.28 * Math.sin(t * n.sp * 1.9 + n.ph * 2.1));
+    }
+    if (n.k === 1) {
+      var v = Math.sin(t * n.sp + n.ph);
+      return v > 0.15 ? 0.45 + 0.55 * Math.pow(v, 1.6) : 0.06;
+    }
+    var q = Math.sin(t * 0.73 + n.seed) * Math.sin(t * 2.31 + n.seed * 1.7)
+          + Math.sin(t * 5.7 + n.seed * 0.3) * 0.35;
+    var gate = Math.sin(t * 0.11 + n.ph) > -0.75 ? 1 : 0.12;
+    return Math.max(0.04, Math.min(1, (0.5 + 0.5 * q) * gate));
+  }
+
+  function drawNeon(t) {
+    var base = Math.min(W, H);
+
+    // 暗相位：把灯管本身压暗
+    ctx.save();
+    for (var i = 0; i < NEON.length; i++) {
+      var n = NEON[i];
+      var p = neonPulse(n, t);
+      if (p > 0.72) continue;
+      var x = n.x * W, y = n.y * H;
+      var r = base * n.r * 0.55;
+      var a = (1 - p) * 0.72;
+      var g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, 'rgba(2,3,9,' + a + ')');
+      g.addColorStop(1, 'rgba(2,3,9,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    ctx.restore();
+
+    // 亮相位：叠加灯色辉光
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var j = 0; j < NEON.length; j++) {
+      var m = NEON[j];
+      var q = neonPulse(m, t);
+      if (q < 0.10) continue;
+      var mx = m.x * W, my = m.y * H;
+      var mr = base * m.r;
+      var alpha = Math.pow(q, 1.4) * 0.42;
+      var col = m.c[0] + ',' + m.c[1] + ',' + m.c[2];
+      var gg = ctx.createRadialGradient(mx, my, 0, mx, my, mr);
+      gg.addColorStop(0, 'rgba(' + col + ',' + alpha + ')');
+      gg.addColorStop(0.35, 'rgba(' + col + ',' + (alpha * 0.42) + ')');
+      gg.addColorStop(1, 'rgba(' + col + ',0)');
+      ctx.fillStyle = gg;
+      ctx.fillRect(mx - mr, my - mr, mr * 2, mr * 2);
+    }
+    ctx.restore();
+  }
+
+  function drawGlows(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i = 0; i < glows.length; i++) {
+      var p = glows[i];
+      var a = p.a * (0.6 + 0.4 * Math.sin(t * p.sp + p.ph));
+      var g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+      var col = p.warm ? '255,165,100' : '110,185,255';
+      g.addColorStop(0, 'rgba(' + col + ',' + a + ')');
+      g.addColorStop(1, 'rgba(' + col + ',0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+    }
+    ctx.restore();
+  }
+
+  function drawFog(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (var i = 0; i < fog.length; i++) {
+      var m = fog[i];
+      var x = m.x + Math.sin(t * m.sp + m.ph) * m.drift;
+      var y = m.y + Math.cos(t * m.sp * 0.6 + m.ph) * 14;
+      var g = ctx.createRadialGradient(x, y, 0, x, y, m.r);
+      g.addColorStop(0, 'rgba(130,160,205,' + m.a + ')');
+      g.addColorStop(1, 'rgba(130,160,205,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - m.r, y - m.r, m.r * 2, m.r * 2);
+    }
+    ctx.restore();
+  }
+
+  function drawRain(list, dt) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i];
+      d.y += d.v * dt;
+      d.x += d.v * WIND * dt;
+      if (d.y > H + d.len) {
+        d.y = -d.len - Math.random() * H * 0.2;
+        d.x = Math.random() * (W + 260) - 130;
+      }
+      if (d.x > W + 150) d.x = -150;
+      ctx.strokeStyle = 'rgba(190,222,255,' + d.a + ')';
+      ctx.lineWidth = d.w;
+      ctx.beginPath();
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x - d.len * WIND, d.y - d.len);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawFinish(t) {
+    var v = ctx.createRadialGradient(W * 0.5, H * 0.52, Math.min(W, H) * 0.28, W * 0.5, H * 0.55, Math.max(W, H) * 0.80);
+    v.addColorStop(0, 'rgba(0,0,0,0)');
+    v.addColorStop(0.68, 'rgba(0,0,0,0.30)');
+    v.addColorStop(1, 'rgba(0,0,0,0.72)');
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, W, H);
+
+    if (!grainPattern) grainPattern = ctx.createPattern(grain, 'repeat');
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    ctx.translate((t * 37) % 150, (t * 55) % 150);
+    ctx.fillStyle = grainPattern;
+    ctx.fillRect(-150, -150, W + 300, H + 300);
+    ctx.restore();
+  }
+
+  var last = 0, tAcc = 0;
+  var FRAME_MS = 1000 / 20;   // 帧率上限 20fps，进一步降低 GPU 负载
+
+  function frame(ts) {
+    requestAnimationFrame(frame);
+    if (!last) { last = ts; return; }
+    var elapsed = ts - last;
+    if (elapsed < FRAME_MS - 1) return;   // 未到 20fps 间隔则跳过本次绘制
+    last = ts;
+    var dt = Math.min(elapsed / 1000, 0.05);
+    tAcc += dt;
+    var t = tAcc;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    if (ready) {
+      drawBackground(t);
+      drawNeon(t);
+      drawGlows(t);
+      drawFog(t);
+      drawRain(rainFar, dt);
+      drawRain(rainNear, dt);
+      drawFinish(t);
+    }
+  }
+
+  img.onload = function () { ready = true; };
+  img.src = 'bg.jpg';
+
+  window.addEventListener('resize', resize);
+  buildGrain();
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
