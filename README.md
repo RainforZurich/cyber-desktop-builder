@@ -25,13 +25,16 @@
 | `assets/wallpaper/index.html` | Canvas 霓虹雨动效源码 |
 | `assets/wallpaper/bg.jpg.b64` | AI 生成的城市底图，base64 文本版 |
 | `tools/restore_wallpaper.py` | 把上面的 base64 还原成 `bg.jpg` |
+| `cyber-desktop-builder.zip.b64` | 完整目录的打包版，base64 文本 |
+| `tools/restore_zip.py` | 把上面的 base64 还原成完整 zip |
 
 ## 怎么用
 
 1. 把本仓库放到 `~/.workbuddy/skills/cyber-desktop-builder/`
 2. 先跑一次 `python tools/restore_wallpaper.py`，还原壁纸底图 `assets/wallpaper/bg.jpg`
-3. 在 WorkBuddy 中说「帮我搭一套赛博桌面」
-4. 或者手动跑 `scripts/` 里的脚本，配合下面这些软件
+3. 想要现成压缩包的话，跑 `python tools/restore_zip.py` 还原 `cyber-desktop-builder.zip`
+4. 在 WorkBuddy 中说「帮我搭一套赛博桌面」
+5. 或者手动跑 `scripts/` 里的脚本，配合下面这些软件
 
 ## 依赖与致谢
 
